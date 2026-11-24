@@ -1,0 +1,14 @@
+#!/bin/bash
+#
+# Turn off SOURCE_SSL_VERIFY_SERVER_CERT on 10111, which is promoted next.
+# The demoted 10112 must copy this value (No), not its own old channel's (Yes).
+#
+# The run step sets a ReplicationCredentialsQuery (test-with-tls-credentials-query)
+# that returns, besides the replication user and password, the certificate
+# paths of the host it runs on. The takeover reads credentials on 10111 and
+# installs them on the demoted 10112, which has none. Only the user and
+# password may be installed: 10112 must keep its own CA, certificate and key on
+# its new channel. The first takeover (01-takeover) runs without the query.
+#
+set -euo pipefail
+test-tls-enable-replica 10111 0
