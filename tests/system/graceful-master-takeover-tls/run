@@ -1,0 +1,175 @@
+#!/bin/bash
+#
+# Graceful switchover of a topology that replicates with TLS: the demoted
+# master 10111 must replicate from the promoted 10112 with TLS too.
+#
+# Every sandbox mysqld gets its own CA-signed certificate, at a different path
+# per host, then replicas 10112, 10113 and 10114 switch to TLS replication with
+# SOURCE_SSL_VERIFY_SERVER_CERT=1 and a SOURCE_SSL_CIPHER. Master 10111 has no
+# replication TLS settings, only stale TLS options on a detached channel.
+#
+# Certificates allow only serverAuth, so a server certificate cannot be used
+# as a replication client certificate. Without client certificate and key in
+# the replication credentials, the demoted master gets none.
+#
+# After each takeover, CA and CRL paths of the demoted master's channel are
+# compared with its own server TLS configuration (@@ssl_*); the verification
+# flag, the cipher and the TLS version must be the ones of the promoted
+# replica's old channel; TLSv1.3 cipher suites must be the default (NULL).
+#
+set -euo pipefail
+
+TLS_DIR=$(mktemp -d /tmp/orch_ci_tls_XXXXXX)
+chmod 711 "$TLS_DIR"
+
+openssl genrsa -out "$TLS_DIR/ca-key.pem" 2048 >/dev/null 2>&1
+openssl req -x509 -new -nodes -key "$TLS_DIR/ca-key.pem" -sha256 -days 1 \
+  -out "$TLS_DIR/ca.pem" -subj "/CN=orch-ci-tls-ca" >/dev/null 2>&1
+
+cat > "$TLS_DIR/server_ext.cnf" <<'EXT'
+subjectAltName=IP:127.0.0.1,DNS:localhost
+extendedKeyUsage=serverAuth
+keyUsage=digitalSignature,keyEncipherment
+EXT
+
+for port in 10111 10112 10113 10114; do
+  openssl genrsa -out "$TLS_DIR/server-$port-key.pem" 2048 >/dev/null 2>&1
+  openssl req -new -key "$TLS_DIR/server-$port-key.pem" -out "$TLS_DIR/server-$port.csr" \
+    -subj "/CN=127.0.0.1" >/dev/null 2>&1
+  openssl x509 -req -in "$TLS_DIR/server-$port.csr" \
+    -CA "$TLS_DIR/ca.pem" -CAkey "$TLS_DIR/ca-key.pem" -CAcreateserial \
+    -out "$TLS_DIR/server-$port.pem" -days 1 -sha256 \
+    -extfile "$TLS_DIR/server_ext.cnf" >/dev/null 2>&1
+done
+chmod a+rX "$TLS_DIR"/*.pem
+
+for port in 10111 10112 10113 10114; do
+  cp "$TLS_DIR/ca.pem" "$TLS_DIR/ca-$port.pem"
+  mysql -uci -pci -h127.0.0.1 --port="$port" -e "
+    SET PERSIST ssl_ca='${TLS_DIR}/ca-$port.pem';
+    SET PERSIST ssl_cert='${TLS_DIR}/server-$port.pem';
+    SET PERSIST ssl_key='${TLS_DIR}/server-$port-key.pem';
+    ALTER INSTANCE RELOAD TLS;
+  "
+done
+
+for port in 10112 10113 10114; do
+  MYSQL=(mysql -uci -pci -h127.0.0.1 --port="$port")
+  "${MYSQL[@]}" -e "
+    STOP REPLICA;
+    CHANGE REPLICATION SOURCE TO
+      SOURCE_SSL=1,
+      SOURCE_SSL_CA='${TLS_DIR}/ca-$port.pem',
+      SOURCE_SSL_VERIFY_SERVER_CERT=1,
+      SOURCE_SSL_CIPHER='ECDHE-RSA-AES128-GCM-SHA256';
+    START REPLICA;
+  "
+  io_running=""
+  for _ in $(seq 1 60); do
+    io_running=$("${MYSQL[@]}" -e "SHOW REPLICA STATUS\G" | tr -d '\r' | sed -n 's/^ *Replica_IO_Running: *//p' | head -1)
+    [ "$io_running" = "Yes" ] && break
+    sleep 1
+  done
+  if [ "$io_running" != "Yes" ]; then
+    echo "ERROR: replica $port IO thread not running after enabling TLS" >&2
+    "${MYSQL[@]}" -e "SHOW REPLICA STATUS\G" | head -60 >&2
+    exit 1
+  fi
+  orchestrator-client -c discover -i 127.0.0.1:$port | grep -q .
+done
+
+# Master 10111 keeps a detached channel (as DetachReplicaMasterHost leaves it)
+# with TLS off but stale options, which MySQL keeps while SOURCE_SSL=0: a CRL file
+# and directory that do not exist, a TLSv1.2-only protocol restriction and an
+# empty TLSv1.3 cipher suite list. 10112, promoted next, accepts TLSv1.3 only, so
+# each stale option would stop 10111 from connecting.
+mysql -uci -pci -h127.0.0.1 --port=10111 -e "
+  CHANGE REPLICATION SOURCE TO
+    SOURCE_HOST='//127.0.0.1', SOURCE_PORT=10112, SOURCE_USER='ci', SOURCE_PASSWORD='ci',
+    SOURCE_SSL=0,
+    SOURCE_SSL_CRL='/nonexistent/stale-crl.pem', SOURCE_SSL_CRLPATH='/nonexistent/stale-crl-dir',
+    SOURCE_TLS_VERSION='TLSv1.2', SOURCE_TLS_CIPHERSUITES='';
+"
+orchestrator-client -c discover -i 127.0.0.1:10111 | grep -q .
+mysql -uci -pci -h127.0.0.1 --port=10112 -e "
+  SET GLOBAL tls_version='TLSv1.3';
+  ALTER INSTANCE RELOAD TLS;
+"
+
+# Prints the replication TLS settings of the demoted master on port $1.
+check_tls() {
+  local MYSQL=(mysql -uci -pci -h127.0.0.1 --port="$1")
+  local status io_running own_ca own_capath own_crl own_crlpath
+
+  field() {
+    echo "$status" | tr -d '\r' | sed -n "s/^ *$1: *//p" | head -1
+  }
+  compare() {
+    if [ "$2" = "$3" ]; then
+      echo "$1: own server setting"
+    else
+      echo "$1: '$2' (server setting: '$3')"
+    fi
+  }
+
+  io_running=""
+  for _ in $(seq 1 60); do
+    status=$("${MYSQL[@]}" -e "SHOW REPLICA STATUS\G")
+    io_running=$(field Replica_IO_Running)
+    [ "$io_running" = "Yes" ] && break
+    sleep 1
+  done
+
+  # '|' is not whitespace, so empty variables keep their position.
+  IFS='|' read -r own_ca own_capath own_crl own_crlpath < <("${MYSQL[@]}" -sN -e "
+    SELECT CONCAT_WS('|', IFNULL(@@global.ssl_ca, ''), IFNULL(@@global.ssl_capath, ''),
+      IFNULL(@@global.ssl_crl, ''), IFNULL(@@global.ssl_crlpath, ''))")
+
+  echo "Replica_IO_Running: $io_running"
+  echo "Source_SSL_Allowed: $(field Source_SSL_Allowed)"
+  echo "Source_SSL_Verify_Server_Cert: $(field Source_SSL_Verify_Server_Cert)"
+  echo "Source_SSL_Cipher: $(field Source_SSL_Cipher)"
+  compare Source_SSL_CA_File "$(field Source_SSL_CA_File)" "$own_ca"
+  compare Source_SSL_CA_Path "$(field Source_SSL_CA_Path)" "$own_capath"
+  echo "Source_SSL_Cert: '$(field Source_SSL_Cert)'"
+  echo "Source_SSL_Key: '$(field Source_SSL_Key)'"
+  compare Source_SSL_Crl "$(field Source_SSL_Crl)" "$own_crl"
+  compare Source_SSL_Crlpath "$(field Source_SSL_Crlpath)" "$own_crlpath"
+  echo "Source_TLS_Version: '$(field Source_TLS_Version)'"
+  echo "Source_TLS_Ciphersuites: $("${MYSQL[@]}" -sN -e "
+    SELECT IFNULL(CONCAT('''', TLS_CIPHERSUITES, ''''), 'NULL')
+    FROM performance_schema.replication_connection_configuration WHERE CHANNEL_NAME = ''")"
+  if [ "$io_running" != "Yes" ]; then
+    echo "Last_IO_Error: $(field Last_IO_Error)"
+  fi
+}
+
+# 1. Takeover without ReplicationCredentialsQuery.
+orchestrator-client -c graceful-master-takeover -i 127.0.0.1:10111 -d 127.0.0.1:10112
+orchestrator-client -c start-replica -i 127.0.0.1:10111
+check_tls 10111
+
+# 2. Takeover back with a ReplicationCredentialsQuery that returns a CA path (of
+# the host it runs on, 10111) but no client certificate. ChangeMasterCredentials
+# turns TLS on with that CA; the demoted 10112 must still get its own CA and the
+# verification flag and cipher of 10111's old channel.
+config_dir=$(mktemp -d /tmp/orch_ci_creds_query_XXXXXX)
+chmod 755 "$config_dir"
+cat > "$config_dir/set.json" <<'JSON'
+{
+  "ReplicationCredentialsQuery": "SELECT 'ci' AS user, 'ci' AS password, @@global.ssl_ca AS sslCaCert, '' AS sslCert, '' AS sslKey"
+}
+JSON
+# reload-configuration keeps settings the file does not mention: reset explicitly.
+cat > "$config_dir/reset.json" <<'JSON'
+{
+  "ReplicationCredentialsQuery": ""
+}
+JSON
+chmod 644 "$config_dir"/*.json
+trap 'orchestrator-client -c api -path "reload-configuration?config=${config_dir}/reset.json" >/dev/null; rm -rf "$config_dir"' EXIT
+orchestrator-client -c api -path "reload-configuration?config=${config_dir}/set.json" >/dev/null
+
+orchestrator-client -c graceful-master-takeover -i 127.0.0.1:10112 -d 127.0.0.1:10111
+orchestrator-client -c start-replica -i 127.0.0.1:10112
+check_tls 10112
