@@ -1,0 +1,28 @@
+127.0.0.1:10112
+127.0.0.1:10111
+Replica_IO_Running: Yes
+Source_SSL_Allowed: Yes
+Source_SSL_Verify_Server_Cert: Yes
+Source_SSL_Cipher: ECDHE-RSA-AES128-GCM-SHA256
+Source_SSL_CA_File: own server setting
+Source_SSL_CA_Path: own server setting
+Source_SSL_Cert: ''
+Source_SSL_Key: ''
+Source_SSL_Crl: own server setting
+Source_SSL_Crlpath: own server setting
+Source_TLS_Version: ''
+Source_TLS_Ciphersuites: NULL
+127.0.0.1:10111
+127.0.0.1:10112
+Replica_IO_Running: Yes
+Source_SSL_Allowed: Yes
+Source_SSL_Verify_Server_Cert: Yes
+Source_SSL_Cipher: ECDHE-RSA-AES128-GCM-SHA256
+Source_SSL_CA_File: own server setting
+Source_SSL_CA_Path: own server setting
+Source_SSL_Cert: ''
+Source_SSL_Key: ''
+Source_SSL_Crl: own server setting
+Source_SSL_Crlpath: own server setting
+Source_TLS_Version: ''
+Source_TLS_Ciphersuites: NULL
