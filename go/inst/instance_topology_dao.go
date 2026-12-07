@@ -905,22 +905,6 @@ type replicationTLSOptions struct {
 	Cipher, TLSVersion                  string
 }
 
-// mysqlVersionAtLeast reports whether version (e.g. "8.0.36-28") is at least
-// major.minor.patch. A version that does not parse is not.
-func mysqlVersionAtLeast(version string, major, minor, patch int) bool {
-	var have [3]int
-	if n, _ := fmt.Sscanf(version, "%d.%d.%d", &have[0], &have[1], &have[2]); n < 3 {
-		return false
-	}
-	want := [3]int{major, minor, patch}
-	for i := range have {
-		if have[i] != want[i] {
-			return have[i] > want[i]
-		}
-	}
-	return true
-}
-
 // replicationClientCertificate returns the client certificate and key given in the
 // replication credentials. The server's own certificate (@@ssl_cert) is not used:
 // it may allow only serverAuth, and the source would then reject it.
@@ -972,16 +956,16 @@ func masterTLSFromServerConfigParams(instance *Instance, opts replicationTLSOpti
 // cipher and the TLS version are copied from tlsSource's replication channel; TLSv1.3
 // cipher suites are reset to the default. The caller decides whether the channel's
 // existing TLS settings are kept instead.
-func EnableMasterTLSFromServerConfig(instanceKey *InstanceKey, tlsSource *Instance, creds *ReplicationCredentials) (*Instance, error) {
+func EnableMasterTLSFromServerConfig(instanceKey *InstanceKey, tlsSource *Instance, creds *ReplicationCredentials) error {
 	instance, err := ReadTopologyInstance(instanceKey)
 	if err != nil {
-		return instance, log.Errore(err)
+		return log.Errore(err)
 	}
 	if instance.ReplicationThreadsExist() && !instance.ReplicationThreadsStopped() {
-		return instance, fmt.Errorf("EnableMasterTLSFromServerConfig: Cannot enable TLS replication on %+v because replication threads are not stopped", *instanceKey)
+		return fmt.Errorf("EnableMasterTLSFromServerConfig: Cannot enable TLS replication on %+v because replication threads are not stopped", *instanceKey)
 	}
 	if *config.RuntimeCLIFlags.Noop {
-		return instance, fmt.Errorf("noop: aborting CHANGE REPLICATION SOURCE TO SOURCE_SSL=1 operation on %+v; signaling error but nothing went wrong.", *instanceKey)
+		return fmt.Errorf("noop: aborting CHANGE REPLICATION SOURCE TO SOURCE_SSL=1 operation on %+v; signaling error but nothing went wrong.", *instanceKey)
 	}
 
 	opts := replicationTLSOptions{
@@ -993,7 +977,7 @@ func EnableMasterTLSFromServerConfig(instanceKey *InstanceKey, tlsSource *Instan
 			ifnull(@@global.ssl_ca, ''), ifnull(@@global.ssl_capath, ''),
 			ifnull(@@global.ssl_crl, ''), ifnull(@@global.ssl_crlpath, '')`
 	if err := ScanInstanceRow(instanceKey, query, &opts.CA, &opts.CAPath, &opts.CRL, &opts.CRLPath); err != nil {
-		return instance, log.Errorf("EnableMasterTLSFromServerConfig: cannot read TLS configuration of %+v: %+v", *instanceKey, err)
+		return log.Errorf("EnableMasterTLSFromServerConfig: cannot read TLS configuration of %+v: %+v", *instanceKey, err)
 	}
 	var ok bool
 	if opts.Cert, opts.Key, ok = replicationClientCertificate(creds); !ok {
@@ -1002,13 +986,11 @@ func EnableMasterTLSFromServerConfig(instanceKey *InstanceKey, tlsSource *Instan
 	params, args := masterTLSFromServerConfigParams(instance, opts)
 	query = fmt.Sprintf(instance.QSP.change_master_to_with_params(), strings.Join(params, ", "))
 	if _, err := ExecInstance(instanceKey, query, args...); err != nil {
-		return instance, log.Errore(err)
+		return log.Errore(err)
 	}
 
 	log.Infof("EnableMasterTLSFromServerConfig: Enabled TLS replication on %+v", *instanceKey)
-
-	instance, err = ReadTopologyInstance(instanceKey)
-	return instance, err
+	return nil
 }
 
 func appendReplicationChangeTLSFragments(instance *Instance, queryParams *[]string, queryArgs *[]interface{}) {

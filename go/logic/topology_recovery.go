@@ -2221,18 +2221,16 @@ func GracefulMasterTakeover(clusterName string, designatedKey *inst.InstanceKey,
 			err = enableSSLErr
 		}
 	}
+	var enableTLSErr error
 	if designatedInstance.AllowTLS && !demotedMasterHadTLS {
 		// designatedInstance was read before its promotion: this is its old channel.
-		var tlsCreds *inst.ReplicationCredentials
-		if replicationCredentialsError == nil {
-			tlsCreds = replicationCreds
-		}
-		_, enableTLSErr := inst.EnableMasterTLSFromServerConfig(&clusterMaster.Key, designatedInstance, tlsCreds)
+		enableTLSErr = inst.EnableMasterTLSFromServerConfig(&clusterMaster.Key, designatedInstance, replicationCreds)
 		if err == nil {
 			err = enableTLSErr
 		}
 	}
-	if auto && err == nil {
+	// Don't start a channel left without its TLS settings: it could replicate unencrypted.
+	if auto && enableTLSErr == nil {
 		_, startReplicationErr := inst.StartReplication(&clusterMaster.Key)
 		if err == nil {
 			err = startReplicationErr
