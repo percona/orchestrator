@@ -17,6 +17,7 @@
 package inst
 
 import (
+	"fmt"
 	"net"
 	"regexp"
 	"strconv"
@@ -236,6 +237,22 @@ func IsSmallerMajorVersion(version string, otherVersion string) bool {
 		}
 	}
 	return false
+}
+
+// mysqlVersionAtLeast reports whether version (e.g. "8.0.36-28") is at least
+// major.minor.patch. A version that does not parse is not.
+func mysqlVersionAtLeast(version string, major, minor, patch int) bool {
+	var have [3]int
+	if n, _ := fmt.Sscanf(version, "%d.%d.%d", &have[0], &have[1], &have[2]); n < 3 {
+		return false
+	}
+	want := [3]int{major, minor, patch}
+	for i := range have {
+		if have[i] != want[i] {
+			return have[i] > want[i]
+		}
+	}
+	return true
 }
 
 // IsSmallerBinlogFormat tests two binlog formats and sees if one is "smaller" than the other.

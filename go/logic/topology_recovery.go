@@ -2207,6 +2207,8 @@ func GracefulMasterTakeover(clusterName string, designatedKey *inst.InstanceKey,
 	if !clusterMaster.SelfBinlogCoordinates.Equals(demotedMasterSelfBinlogCoordinates) {
 		log.Errorf("GracefulMasterTakeover: sanity problem. Demoted master's coordinates changed from %+v to %+v while supposed to have been frozen", *demotedMasterSelfBinlogCoordinates, clusterMaster.SelfBinlogCoordinates)
 	}
+	// Read before ChangeMasterCredentials, which may turn TLS on with partial settings.
+	demotedMasterHadTLS := clusterMaster.AllowTLS
 	if !clusterMaster.HasReplicationCredentials && replicationCredentialsError == nil {
 		_, credentialsErr := inst.ChangeMasterCredentials(&clusterMaster.Key, replicationCreds)
 		if err == nil {
@@ -2219,7 +2221,16 @@ func GracefulMasterTakeover(clusterName string, designatedKey *inst.InstanceKey,
 			err = enableSSLErr
 		}
 	}
-	if auto {
+	var enableTLSErr error
+	if designatedInstance.AllowTLS && !demotedMasterHadTLS {
+		// designatedInstance was read before its promotion: this is its old channel.
+		enableTLSErr = inst.EnableMasterTLSFromServerConfig(&clusterMaster.Key, designatedInstance, replicationCreds)
+		if err == nil {
+			err = enableTLSErr
+		}
+	}
+	// Don't start a channel left without its TLS settings: it could replicate unencrypted.
+	if auto && enableTLSErr == nil {
 		_, startReplicationErr := inst.StartReplication(&clusterMaster.Key)
 		if err == nil {
 			err = startReplicationErr
