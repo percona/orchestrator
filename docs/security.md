@@ -60,3 +60,54 @@ Or, regardless, you may turn the entire `orchestrator` process to be read only v
         "ReadOnly": "true",
 
 You may combine `ReadOnly` with any authentication method you like.
+
+## Securing topology polling
+
+`orchestrator` builds its picture of a topology from what each MySQL server it polls reports about itself: its
+replication source, replication status, binary log coordinates, GTID sets and server UUID. Failure detection, the
+choice of the replica to promote, and the repointing of replicas all rely on these reports. `orchestrator` cannot
+verify them: every server it polls is trusted. Run `orchestrator` in an environment where every MySQL server it can
+reach is trusted, or restrict which servers it polls and connects to:
+
+*  _Topology TLS with a private CA_
+
+   With the default `MySQLTopologyUseMixedTLS`, TLS is used only for servers that require it. To use TLS for every
+   topology server and verify each server's certificate against your own CA, set:
+
+        "MySQLTopologyUseMutualTLS": true,
+        "MySQLTopologySSLSkipVerify": false,
+        "MySQLTopologySSLCAFile": "PATH_TO_CERT/private-ca.pem",
+
+   Each topology server then needs a certificate issued by that CA for the host name `orchestrator` connects to.
+   `MySQLTopologySSLCertFile` and `MySQLTopologySSLPrivateKeyFile` add a client certificate. See [SSL and TLS](ssl-and-tls.md).
+
+*  _Discovery filters_
+
+   By default `orchestrator` discovers servers on its own: replicas from a source's process list (or `SHOW SLAVE HOSTS`
+   with `DiscoverByShowSlaveHosts`), and the source each replica names. To turn off this automatic discovery, set:
+
+        "DiscoveryIgnoreReplicaHostnameFilters": [".*"],
+        "DiscoveryIgnoreMasterHostnameFilters": [".*"],
+
+   Then add servers with `discover` or `DiscoverySeeds`. You may use narrower patterns instead, see
+   [instance filters](configuration-discovery-instance-filters.md). Do not use `DiscoveryIgnoreHostnameFilters` for
+   this: it also stops polling of servers `orchestrator` already knows.
+
+*  _HTTP authentication_
+
+   Anyone who can use the API can add servers with `discover`. Set an `AuthenticationMethod` as described above.
+
+*  _Decommissioned servers_
+
+   `orchestrator` keeps polling a server's address until the server is forgotten (`UnseenInstanceForgetHours`,
+   240 hours by default). `forget` servers you decommission, so that a new host on a reused address is not polled.
+
+*  _Replication accounts_
+
+   An account with `REPLICATION SLAVE` can register a replica on a source and open replication sessions, which are
+   how `orchestrator` discovers replicas. Protect these accounts like administrative ones.
+
+*  _Promotion rules_
+
+   For servers that must never become a source, register the `must_not` promotion rule or use
+   `PromotionIgnoreHostnameFilters`. See [promotion rules](topology-recovery.md#adding-promotion-rules).

@@ -88,6 +88,9 @@ Similarly the connections to the topology databases can be encrypted with:
 In this case all of your topology servers must respond to the certificates provided.  There's no current
 method to have TLS enabled only for some servers.
 
+`MySQLTopologySSLSkipVerify: true` encrypts the connections but does not verify the servers. To verify them against
+your CA, see [Securing topology polling](security.md#securing-topology-polling).
+
 #### MySQL SSL Replication
 If Orchestrator is able to configure the failed Source to replicate to the newly promoted Source during recovery, it will attempt to configure `Master_SSL=1` if the newly promoted Source was configured that way.
 
