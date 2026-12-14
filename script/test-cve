@@ -1,34 +1,29 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# A completed scan reports every Go ID once at its strongest level.
+# Tool errors stop before the result line, including a failed installation.
+set -euo pipefail
 
-
-check_for_cves() {
-  local vulncheck_log=vulncheck.log
-  go install golang.org/x/vuln/cmd/govulncheck@latest
- 
-  echo "# Verifying if the code is affected by CVEs (vulncheck)"
-  govulncheck -show verbose ./... | tee -a $vulncheck_log 
-  cat $vulncheck_log
-  
-  content=$(tr '\n' ' ' < $vulncheck_log)
-  
-  affecting_cves_cnt=$(echo "$content" | grep -oP 'Your code is affected by \K\d+' || echo 0)
-  waring_package_cves_cnt=$(echo "$content" | grep -oP 'This scan also found \K\d+' || echo 0)
-  waring_import_cves_cnt=$(echo "$content" | grep -oP 'and \K\d+(?=\s+vulnerability in modules you require)' || echo 0)
-
-  echo "affecting_cves_cnt:       $affecting_cves_cnt"
-  echo "waring_package_cves_cnt:  $waring_package_cves_cnt"
-  echo "waring_import_cves_cnt:   $waring_import_cves_cnt"
-
-  if [[ $affecting_cves_cnt -eq 0 && $waring_package_cves_cnt -eq 0 && $waring_import_cves_cnt -eq 0 ]]; then
-    result=PASSED
-  elif [[ $affecting_cves_cnt -eq 0 && ( $waring_package_cves_cnt -ne 0 || $waring_import_cves_cnt -ne 0) ]]; then
-    result=WARNING
-  else
-    result=FAILED
-  fi
-  
-  echo "CVE check result: $result"
-}
-
-
-check_for_cves
+tmp="$(mktemp -d)"
+trap 'rm -rf "${tmp}"' EXIT
+db="${CVE_DB:-https://vuln.go.dev}"
+case "${db}" in
+  https://vuln.go.dev|file:///db) ;;
+  *) echo 'Unrecognized advisory database' >&2; exit 2 ;;
+esac
+export GOWORK=off
+toolchain="$(go env GOVERSION)"
+export GOTOOLCHAIN="${toolchain}"
+(
+  cd "${tmp}"
+  GOBIN="${tmp}" GOFLAGS='' go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+)
+echo "# Verifying if the code is affected by CVEs (vulncheck)"
+"${tmp}/govulncheck" -db "${db}" -json ./... > "${tmp}/scan.json"
+status=0
+"${tmp}/govulncheck" -mode=convert -show verbose < "${tmp}/scan.json" > "${tmp}/scan.log" || status=$?
+if [[ "${status}" != 0 && "${status}" != 3 ]]; then
+  echo "govulncheck conversion failed (${status})" >&2
+  exit "${status}"
+fi
+cat "${tmp}/scan.log"
+go run ./script/cve-report.go "${db}" "${toolchain}" "${status}" "${tmp}/scan.log" < "${tmp}/scan.json"

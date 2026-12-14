@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# image-tag-exists <image>:<tag>: is the tag of a Docker Hub official image published?
+# It asks the ECR Public mirror, the registry that the job pulls the base images from.
+# Prints one word. published (exit 0). absent (exit 1) means the registry returned 404 for this tag.
+# error (exit 2): the lookup failed, which says nothing about the tag.
+set -uo pipefail
+
+readonly REGISTRY='https://public.ecr.aws'
+readonly ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+
+ref="${1:-}"
+image="${ref%%:*}"
+tag="${ref#*:}"
+if [[ ! "${image}" =~ ^[a-z0-9][a-z0-9._-]*$ || ! "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ || "${ref}" != "${image}:${tag}" ]]; then
+  echo error
+  echo 'usage: image-tag-exists <image>:<tag>, such as golang:1.27.5-bookworm' >&2
+  exit 2
+fi
+
+# The mirror gives an anonymous token for one repository. The token is no secret of the job.
+token="$(curl -fsS --max-time 20 "${REGISTRY}/token/?scope=repository:docker/library/${image}:pull" 2> /dev/null \
+  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+if [[ -z "${token}" ]]; then
+  echo error
+  exit 2
+fi
+code="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" -H "Accept: ${ACCEPT}" \
+  "${REGISTRY}/v2/docker/library/${image}/manifests/${tag}" 2> /dev/null)"
+case "${code}" in
+  200)
+    echo published
+    exit 0
+    ;;
+  404)
+    echo absent
+    exit 1
+    ;;
+  *)
+    echo error
+    exit 2
+    ;;
+esac
