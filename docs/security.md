@@ -93,14 +93,24 @@ reach is trusted, or restrict which servers it polls and connects to:
    [instance filters](configuration-discovery-instance-filters.md). Do not use `DiscoveryIgnoreHostnameFilters` for
    this: it also stops polling of servers `orchestrator` already knows.
 
+   `DiscoveryIgnoreReplicaHostnameFilters` also removes matching servers from the replica list `orchestrator` keeps for
+   each server. With `".*"`, do not use `RecoverLockedSemiSyncMaster` or `EnforceExactSemiSyncReplicas`: they find no
+   replicas to act on. Before you run `gtid-errant-reset-master` on a server, make sure yourself that it has no
+   replicas: the command cannot detect them.
+
 *  _HTTP authentication_
 
-   Anyone who can use the API can add servers with `discover`. Set an `AuthenticationMethod` as described above.
+   Anyone who is allowed to make changes through the API can add servers with `discover`. By default no
+   `AuthenticationMethod` is set, and everyone who can reach the API is allowed to make changes. Set an
+   `AuthenticationMethod` as described above.
 
 *  _Decommissioned servers_
 
    `orchestrator` keeps polling a server's address until the server is forgotten (`UnseenInstanceForgetHours`,
    240 hours by default). `forget` servers you decommission, so that a new host on a reused address is not polled.
+   `forget` prevents rediscovery only for three times `InstancePollSeconds`. After that, a server that still shows up as
+   a replica or as the source of a polled server is discovered again, unless the discovery filters above exclude it.
+   Remove it from `DiscoverySeeds` too: seeds are added again when `orchestrator` starts.
 
 *  _Replication accounts_
 
@@ -109,5 +119,6 @@ reach is trusted, or restrict which servers it polls and connects to:
 
 *  _Promotion rules_
 
-   For servers that must never become a source, register the `must_not` promotion rule or use
-   `PromotionIgnoreHostnameFilters`. See [promotion rules](topology-recovery.md#adding-promotion-rules).
+   For servers that must never become a source, use `PromotionIgnoreHostnameFilters`. You may register the `must_not`
+   promotion rule instead, but it expires after `CandidateInstanceExpireMinutes` (60 by default), so register it again
+   periodically. See [promotion rules](topology-recovery.md#adding-promotion-rules).
